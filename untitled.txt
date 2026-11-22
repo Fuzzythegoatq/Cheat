@@ -1,0 +1,697 @@
+local a = game:GetService("Players")
+local b = game:GetService("RunService")
+local c = workspace.CurrentCamera
+local d = a.LocalPlayer
+local e = nil
+
+-- === Configuration Variables ===
+local targetTypes = {"Player"}
+local targetPartSelection = "Head" 
+local targetTeams = {}
+local ignoredTeams = {}
+local isEnabled = true
+local showFOV = true
+local FOV_RADIUS = 100
+local teamCheck = false 
+local wallCheck = true 
+local forcefieldCheck = false
+local aimLockEnabled = false
+local aimLockSmoothness = 1
+local espEnabled = false
+local nameEspEnabled = false
+local healthEspEnabled = false 
+local distanceEspEnabled = false
+local espTeamCheck = false
+local espAutoColorTeam = true
+local espHighlightColor = Color3.fromRGB(255, 0, 0)
+local espNameColor = Color3.fromRGB(255, 255, 255)
+local espFillTransparency = 0.6  
+local espOutlineTransparency = 0.1 
+
+local sitCheck = false
+local friendsCheck = false
+local ignoredFriends = {}      -- stores UserIds
+local ignoredPlayers = {}       -- stores UserIds
+
+local distanceCheck = false
+local maxDistance = 1000
+
+-- === Helper functions ===
+local function isFriend(player)
+    return d:IsFriendsWith(player.UserId)
+end
+
+local function isSitting(character)
+    local hum = character:FindFirstChild("Humanoid")
+    if hum then
+        if hum.Sit == true then return true end
+        if hum:GetState() == Enum.HumanoidStateType.Seated then return true end
+        if hum.SeatPart then return true end
+    end
+    return false
+end
+
+-- === FOV Circle ===
+local fovCircle
+pcall(function()
+    fovCircle = Drawing.new("Circle")
+    fovCircle.Thickness = 1
+    fovCircle.Color = Color3.fromRGB(255, 255, 255)
+    fovCircle.Filled = false
+    fovCircle.Radius = FOV_RADIUS
+    fovCircle.Visible = false
+end)
+
+-- === ESP Setup ===
+local espFolder = Instance.new("Folder")
+espFolder.Name = "SilentAimESP"
+pcall(function()
+    espFolder.Parent = game:GetService("CoreGui")
+end)
+if not espFolder.Parent then
+    espFolder.Parent = workspace
+end
+
+local espCache = {}
+
+local function createEsp(player)
+    if not espCache[player] then
+        local highlight = Instance.new("Highlight")
+        highlight.FillTransparency = espFillTransparency
+        highlight.OutlineTransparency = espOutlineTransparency
+        highlight.Parent = espFolder
+        
+        local nameText = Drawing.new("Text")
+        nameText.Size = 16
+        nameText.Center = true
+        nameText.Outline = true
+        nameText.Font = 2
+        nameText.Visible = false
+        
+        local healthText = Drawing.new("Text")
+        healthText.Size = 15
+        healthText.Center = true
+        healthText.Outline = true
+        healthText.Font = 2
+        healthText.Visible = false
+        
+        local distanceText = Drawing.new("Text")
+        distanceText.Size = 14
+        distanceText.Center = true
+        distanceText.Outline = true
+        distanceText.Font = 2
+        distanceText.Color = Color3.fromRGB(255, 255, 255)
+        distanceText.Visible = false
+        
+        espCache[player] = { 
+            Highlight = highlight, 
+            NameText = nameText, 
+            HealthText = healthText,
+            DistanceText = distanceText
+        }
+    end
+    return espCache[player]
+end
+
+local function removeEsp(player)
+    if espCache[player] then
+        if espCache[player].Highlight then espCache[player].Highlight:Destroy() end
+        if espCache[player].NameText then espCache[player].NameText:Remove() end
+        if espCache[player].HealthText then espCache[player].HealthText:Remove() end
+        if espCache[player].DistanceText then espCache[player].DistanceText:Remove() end
+        espCache[player] = nil
+    end
+end
+
+for _, player in pairs(a:GetPlayers()) do
+    if player ~= d then
+        createEsp(player)
+    end
+end
+
+a.PlayerAdded:Connect(function(player)
+    if player ~= d then
+        createEsp(player)
+    end
+end)
+
+a.PlayerRemoving:Connect(removeEsp)
+
+-- RenderStepped (FOV, aim lock, ESP)
+b.RenderStepped:Connect(function()
+    if fovCircle then
+        local i = c.ViewportSize
+        fovCircle.Position = Vector2.new(i.X / 2, i.Y / 2)
+        fovCircle.Radius = FOV_RADIUS
+        fovCircle.Visible = (showFOV and (isEnabled or aimLockEnabled))
+    end
+
+    if aimLockEnabled and e and e.Parent then
+        local targetHum = e.Parent:FindFirstChild("Humanoid")
+        if targetHum and targetHum.Health > 0 and targetHum:GetState() ~= Enum.HumanoidStateType.Dead then
+            local targetPos = e.Position
+            local targetCFrame = CFrame.new(c.CFrame.Position, targetPos)
+            if aimLockSmoothness >= 1 then
+                c.CFrame = targetCFrame
+            else
+                c.CFrame = c.CFrame:Lerp(targetCFrame, aimLockSmoothness)
+            end
+        else
+            e = nil
+        end
+    end
+
+    -- ESP update
+    for _, player in pairs(a:GetPlayers()) do
+        if player == d then continue end
+        local char = player.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        local head = char and char:FindFirstChild("Head")
+        local hum = char and char:FindFirstChild("Humanoid")
+        local isAlive = char and root and hum and hum.Health > 0 and hum:GetState() ~= Enum.HumanoidStateType.Dead
+        local passTeamCheck = not espTeamCheck or (d.Team == nil or player.Team ~= d.Team)
+        local objs = espCache[player]
+        if not objs then objs = createEsp(player) end
+        if isAlive and passTeamCheck then
+            local useTeamColor = espAutoColorTeam and player.Team ~= nil
+            local activeHighlightColor = useTeamColor and player.TeamColor.Color or espHighlightColor
+            local activeNameColor = useTeamColor and player.TeamColor.Color or espNameColor
+            if espEnabled then
+                objs.Highlight.Adornee = char
+                objs.Highlight.FillColor = activeHighlightColor
+                objs.Highlight.OutlineColor = activeHighlightColor
+                objs.Highlight.FillTransparency = espFillTransparency
+                objs.Highlight.OutlineTransparency = espOutlineTransparency 
+                objs.Highlight.Enabled = true
+            else
+                objs.Highlight.Enabled = false
+            end
+            if (nameEspEnabled or healthEspEnabled or distanceEspEnabled) and head then
+                local vector, onScreen = c:WorldToViewportPoint(head.Position + Vector3.new(0, 1.5, 0))
+                if onScreen then
+                    local currentY = vector.Y
+                    if nameEspEnabled then
+                        objs.NameText.Position = Vector2.new(vector.X, currentY)
+                        objs.NameText.Text = player.Name
+                        objs.NameText.Color = activeNameColor
+                        objs.NameText.Visible = true
+                        currentY = currentY + 16 
+                    else
+                        objs.NameText.Visible = false
+                    end
+                    if healthEspEnabled then
+                        objs.HealthText.Position = Vector2.new(vector.X, currentY)
+                        objs.HealthText.Text = "[ " .. tostring(math.floor(hum.Health)) .. " HP ]"
+                        local hpPercent = math.clamp(hum.Health / hum.MaxHealth, 0, 1)
+                        objs.HealthText.Color = Color3.new(1 - hpPercent, hpPercent, 0)
+                        objs.HealthText.Visible = true
+                        currentY = currentY + 16
+                    else
+                        objs.HealthText.Visible = false
+                    end
+                    if distanceEspEnabled then
+                        local distance = (c.CFrame.Position - head.Position).Magnitude
+                        objs.DistanceText.Position = Vector2.new(vector.X, currentY)
+                        objs.DistanceText.Text = math.floor(distance) .. " studs"
+                        objs.DistanceText.Color = Color3.fromRGB(200, 200, 200)
+                        objs.DistanceText.Visible = true
+                        currentY = currentY + 16
+                    else
+                        objs.DistanceText.Visible = false
+                    end
+                else
+                    objs.NameText.Visible = false
+                    objs.HealthText.Visible = false
+                    objs.DistanceText.Visible = false
+                end
+            else
+                objs.NameText.Visible = false
+                objs.HealthText.Visible = false
+                objs.DistanceText.Visible = false
+            end
+        else
+            objs.Highlight.Adornee = nil
+            objs.Highlight.Enabled = false
+            objs.NameText.Visible = false
+            objs.HealthText.Visible = false
+            objs.DistanceText.Visible = false
+        end
+    end
+end)
+
+-- === NPC caching ===
+local npcCache = {}
+task.spawn(function()
+    while task.wait(3) do
+        if table.find(targetTypes, "Npc") then
+            local newCache = {}
+            for _, v in pairs(workspace:GetDescendants()) do
+                if v:IsA("Humanoid") and v.Health > 0 and v:GetState() ~= Enum.HumanoidStateType.Dead and v.Parent and v.Parent:IsA("Model") then
+                    local char = v.Parent
+                    if char ~= d.Character and not a:GetPlayerFromCharacter(char) then
+                        table.insert(newCache, char)
+                    end
+                end
+            end
+            npcCache = newCache
+        end
+    end
+end)
+
+-- === Target Finding Logic ===
+local function f()
+    if not (isEnabled or aimLockEnabled) then return nil end
+
+    local g, h
+    local i = c.ViewportSize
+    local j = Vector2.new(i.X / 2, i.Y / 2)
+    local potentialTargets = {}
+
+    -- Players
+    if table.find(targetTypes, "Player") then
+        for _, k in pairs(a:GetPlayers()) do
+            if k == d then continue end
+            if teamCheck and d.Team ~= nil and k.Team == d.Team then continue end
+            if #targetTeams > 0 then
+                if k.Team == nil or not table.find(targetTeams, k.Team.Name) then continue end
+            end
+            if #ignoredTeams > 0 then
+                if k.Team ~= nil and table.find(ignoredTeams, k.Team.Name) then continue end
+            end
+            if table.find(ignoredPlayers, k.UserId) then continue end
+            if friendsCheck and isFriend(k) then continue end
+            if table.find(ignoredFriends, k.UserId) then continue end
+            
+            local l = k.Character
+            if l then
+                if sitCheck and isSitting(l) then continue end
+                table.insert(potentialTargets, l)
+            end
+        end
+    end
+
+    -- NPCs
+    if table.find(targetTypes, "Npc") then
+        for _, l in pairs(npcCache) do
+            if l and l.Parent then
+                if sitCheck and isSitting(l) then continue end
+                table.insert(potentialTargets, l)
+            end
+        end
+    end
+
+    -- Closest in FOV and distance
+    for _, l in pairs(potentialTargets) do
+        local m = l:FindFirstChild("Humanoid")
+        if not m or m.Health <= 0 or m:GetState() == Enum.HumanoidStateType.Dead then continue end
+        if forcefieldCheck then
+            local hasForcefield = l:FindFirstChild("ForceField") or (m and m:FindFirstChild("ForceField"))
+            if hasForcefield then continue end
+        end
+        
+        local n
+        if targetPartSelection == "Random" then
+            local validParts = {}
+            for _, partName in ipairs({"Head", "HumanoidRootPart", "UpperTorso", "LowerTorso", "Torso"}) do
+                local p = l:FindFirstChild(partName)
+                if p then table.insert(validParts, p) end
+            end
+            if #validParts > 0 then n = validParts[math.random(1, #validParts)] end
+        elseif targetPartSelection == "Head" then
+            n = l:FindFirstChild("Head")
+        elseif targetPartSelection == "Torso" then
+            n = l:FindFirstChild("Torso") or l:FindFirstChild("UpperTorso") or l:FindFirstChild("HumanoidRootPart")
+        elseif targetPartSelection == "HumanoidRootPart" then
+            n = l:FindFirstChild("HumanoidRootPart")
+        end
+        
+        if n then
+            local distanceToTarget = (c.CFrame.Position - n.Position).Magnitude
+            if distanceCheck and distanceToTarget > maxDistance then continue end
+
+            local isVisible = true
+            if wallCheck then
+                local o = d.Character
+                if o then
+                    local p = RaycastParams.new()
+                    p.FilterDescendantsInstances = {o, l}
+                    p.FilterType = Enum.RaycastFilterType.Exclude
+                    local q = c.CFrame.Position
+                    local r = (n.Position - q)
+                    local s = workspace:Raycast(q, r, p)
+                    if s and not s.Instance:IsDescendantOf(l) then isVisible = false end
+                end
+            end
+            if not isVisible then continue end
+            local t, u = c:WorldToScreenPoint(n.Position)
+            if u then
+                local v = (j - Vector2.new(t.X, t.Y)).Magnitude
+                if v <= FOV_RADIUS and v <= (h or FOV_RADIUS) then
+                    g = n
+                    h = v
+                end
+            end
+        end
+    end
+    return g
+end
+
+local distanceLabel = nil
+
+b.Heartbeat:Connect(function()
+    local success, result = pcall(f)
+    if success then 
+        e = result
+        if distanceLabel then
+            if e and e.Parent then
+                local dist = (c.CFrame.Position - e.Position).Magnitude
+                distanceLabel:Set("Distance to Target: " .. math.floor(dist) .. " studs")
+            else
+                distanceLabel:Set("Distance to Target: ---")
+            end
+        end
+    end
+end)
+
+-- === Silent Aim Hook ===
+local w
+w = hookmetamethod(game, "__namecall", newcclosure(function(...)
+    local x, y = getnamecallmethod(), {...}
+    local z = y[1]
+    if isEnabled and z == workspace and not checkcaller() and x == "Raycast" then
+        local aa = e
+        if aa and aa.Parent then
+            local ab = y[2]
+            local ac = (aa.Position - ab).Unit * 1000
+            y[2], y[3] = ab, ac
+            return w(unpack(y))
+        end
+    end
+    return w(...)
+end))
+
+-- ==========================================
+-- ====== RAYFIELD UI =======================
+-- ==========================================
+
+local Rayfield = loadstring(game:HttpGet('https://sirius.menu/rayfield'))()
+
+local Window = Rayfield:CreateWindow({
+   Name = "Universal Silent Aim",
+   LoadingTitle = "Universal Silent Aim By Corygunzjr",
+   LoadingSubtitle = "made by Corygunzjr",
+   ConfigurationSaving = { Enabled = true },
+   KeySystem = false
+})
+
+-- Team options
+local teamOptions = {}
+pcall(function()
+    for _, team in pairs(game:GetService("Teams"):GetTeams()) do
+        table.insert(teamOptions, team.Name)
+    end
+end)
+if #teamOptions == 0 then table.insert(teamOptions, "None") end
+
+-- ====== Helper functions for dynamic dropdowns ======
+-- Get current player names (excluding local player)
+local function getCurrentPlayerNames()
+    local names = {}
+    for _, plr in pairs(a:GetPlayers()) do
+        if plr ~= d then
+            table.insert(names, plr.Name)
+        end
+    end
+    table.sort(names)
+    return names
+end
+
+-- Player Ignore Dropdown (recreated on refresh)
+local ignorePlayersDropdownObj = nil
+local currentIgnoredPlayerNames = {}  -- store selected names
+
+-- Function to update the dropdown options and preserve selection
+local function updatePlayersDropdown()
+    local newNames = getCurrentPlayerNames()
+    if ignorePlayersDropdownObj and ignorePlayersDropdownObj.SetOptions then
+        pcall(function()
+            ignorePlayersDropdownObj:SetOptions(newNames)
+            -- Preserve previously selected names that still exist
+            local stillValid = {}
+            for _, name in pairs(currentIgnoredPlayerNames) do
+                if table.find(newNames, name) then
+                    table.insert(stillValid, name)
+                end
+            end
+            if #stillValid > 0 then
+                ignorePlayersDropdownObj:SetValues(stillValid)
+            else
+                ignorePlayersDropdownObj:SetValues({})
+            end
+            -- Update ignoredPlayers list
+            local ids = {}
+            for _, name in pairs(stillValid) do
+                for _, plr in pairs(a:GetPlayers()) do
+                    if plr.Name == name then
+                        table.insert(ids, plr.UserId)
+                        break
+                    end
+                end
+            end
+            ignoredPlayers = ids
+            currentIgnoredPlayerNames = stillValid
+        end)
+    end
+end
+
+-- Friend Ignore Dropdown
+local friendNameToUserId = {}
+local ignoreFriendsDropdownObj = nil
+local currentIgnoredFriendNames = {}
+
+local function updateFriendsDropdown()
+    task.spawn(function()
+        local friendNames = {}
+        friendNameToUserId = {}
+        local success, pages = pcall(function() return d:GetFriendsAsync() end)
+        if success and pages then
+            local allFriends = {}
+            repeat
+                local pageFriends = pages:GetCurrentPage()
+                for _, friend in pairs(pageFriends) do
+                    table.insert(allFriends, friend)
+                end
+                if pages.NextPageCode then
+                    pages = pages:GetNextPageAsync()
+                else
+                    break
+                end
+            until not pages.NextPageCode
+            
+            for _, friend in pairs(allFriends) do
+                table.insert(friendNames, friend.Name)
+                friendNameToUserId[friend.Name] = friend.Id
+            end
+        end
+        table.sort(friendNames)
+        if ignoreFriendsDropdownObj and ignoreFriendsDropdownObj.SetOptions then
+            pcall(function()
+                ignoreFriendsDropdownObj:SetOptions(friendNames)
+                local stillValid = {}
+                for _, name in pairs(currentIgnoredFriendNames) do
+                    if table.find(friendNames, name) then
+                        table.insert(stillValid, name)
+                    end
+                end
+                if #stillValid > 0 then
+                    ignoreFriendsDropdownObj:SetValues(stillValid)
+                else
+                    ignoreFriendsDropdownObj:SetValues({})
+                end
+                local ids = {}
+                for _, name in pairs(stillValid) do
+                    local uid = friendNameToUserId[name]
+                    if uid then
+                        table.insert(ids, uid)
+                    end
+                end
+                ignoredFriends = ids
+                currentIgnoredFriendNames = stillValid
+            end)
+        end
+    end)
+end
+
+-- ====== TABS ======
+-- Combat Tab (now first tab)
+local CombatTab = Window:CreateTab("Combat", "crosshair")
+
+CombatTab:CreateToggle({ Name = "Silent Aim", CurrentValue = isEnabled, Flag = "SilentAimToggle", Callback = function(v) isEnabled = v end })
+CombatTab:CreateToggle({ Name = "Aim Lock", CurrentValue = aimLockEnabled, Flag = "AimLockToggle", Callback = function(v) aimLockEnabled = v end })
+CombatTab:CreateDropdown({ Name = "Target Entities", Options = {"Player", "Npc"}, CurrentOption = {"Player"}, MultipleOptions = true, Flag = "TargetEntityDropdown", Callback = function(v) targetTypes = v end })
+CombatTab:CreateDropdown({ Name = "Target Part", Options = {"Head", "Torso", "Random"}, CurrentOption = {"Head"}, MultipleOptions = false, Flag = "TargetPartDropdown", Callback = function(v) targetPartSelection = v[1] end })
+CombatTab:CreateDropdown({ Name = "Target Specific Teams", Options = teamOptions, CurrentOption = {}, MultipleOptions = true, Flag = "TargetTeamsDropdown", Callback = function(v) targetTeams = v end })
+CombatTab:CreateDropdown({ Name = "Ignore Specific Teams", Options = teamOptions, CurrentOption = {}, MultipleOptions = true, Flag = "IgnoreTeamsDropdown", Callback = function(v) ignoredTeams = v end })
+CombatTab:CreateSlider({ Name = "Aim Lock Smoothness", Range = {0.1, 1}, Increment = 0.1, Suffix = "Lerp", CurrentValue = aimLockSmoothness, Flag = "SmoothnessSlider", Callback = function(v) aimLockSmoothness = v end })
+-- === NEW: Ignore My Team toggle (replaces old Team Check) ===
+CombatTab:CreateToggle({ Name = "Ignore My Team", CurrentValue = teamCheck, Flag = "TeamCheckToggle", Callback = function(v) teamCheck = v end })
+CombatTab:CreateToggle({ Name = "Wall Check", CurrentValue = wallCheck, Flag = "WallCheckToggle", Callback = function(v) wallCheck = v end })
+CombatTab:CreateToggle({ Name = "Skip Forcefield Targets", CurrentValue = forcefieldCheck, Flag = "ForcefieldCheckToggle", Callback = function(v) forcefieldCheck = v end })
+CombatTab:CreateToggle({ Name = "Ignore Sitting Targets", CurrentValue = sitCheck, Flag = "SitCheckToggle", Callback = function(v) sitCheck = v end })
+CombatTab:CreateToggle({ Name = "Ignore All Friends", CurrentValue = friendsCheck, Flag = "FriendsCheckToggle", Callback = function(v) friendsCheck = v end })
+
+-- Distance Check Section
+CombatTab:CreateToggle({ Name = "Enable Distance Check", CurrentValue = distanceCheck, Flag = "DistanceCheckToggle", Callback = function(v) distanceCheck = v end })
+CombatTab:CreateSlider({ Name = "Max Distance (studs)", Range = {0, 3000}, Increment = 10, Suffix = "studs", CurrentValue = maxDistance, Flag = "MaxDistanceSlider", Callback = function(v) maxDistance = v end })
+
+distanceLabel = CombatTab:CreateLabel("Distance to Target: ---")
+
+-- IGNORE SPECIFIC PLAYERS
+ignorePlayersDropdownObj = CombatTab:CreateDropdown({
+    Name = "Ignore Specific Players",
+    Options = getCurrentPlayerNames(),
+    CurrentOption = {},
+    MultipleOptions = true,
+    Flag = "IgnoredPlayersDropdown",
+    Callback = function(selectedNames)
+        currentIgnoredPlayerNames = selectedNames
+        local ids = {}
+        for _, name in pairs(selectedNames) do
+            for _, plr in pairs(a:GetPlayers()) do
+                if plr.Name == name then
+                    table.insert(ids, plr.UserId)
+                    break
+                end
+            end
+        end
+        ignoredPlayers = ids
+        Rayfield:Notify({ Title = "Ignored Players", Content = #ids .. " player(s) ignored", Duration = 1 })
+    end
+})
+
+CombatTab:CreateButton({
+    Name = "Refresh Player List",
+    Callback = function()
+        updatePlayersDropdown()
+        Rayfield:Notify({ Title = "Refreshed", Content = "Player list updated. Selections preserved.", Duration = 2 })
+    end
+})
+
+-- IGNORE SPECIFIC FRIENDS
+ignoreFriendsDropdownObj = CombatTab:CreateDropdown({
+    Name = "Ignore Specific Friends",
+    Options = {},
+    CurrentOption = {},
+    MultipleOptions = true,
+    Flag = "IgnoredFriendsDropdown",
+    Callback = function(selectedNames)
+        currentIgnoredFriendNames = selectedNames
+        local ids = {}
+        for _, name in pairs(selectedNames) do
+            local uid = friendNameToUserId[name]
+            if uid then
+                table.insert(ids, uid)
+            end
+        end
+        ignoredFriends = ids
+        Rayfield:Notify({ Title = "Ignored Friends", Content = #ids .. " friend(s) ignored", Duration = 1 })
+    end
+})
+
+CombatTab:CreateButton({
+    Name = "Refresh Friends List",
+    Callback = function()
+        updateFriendsDropdown()
+        Rayfield:Notify({ Title = "Refreshed", Content = "Friends list updated. Selections preserved.", Duration = 2 })
+    end
+})
+
+CombatTab:CreateToggle({ Name = "Show FOV Circle", CurrentValue = showFOV, Flag = "FOVVisibleToggle", Callback = function(v) showFOV = v end })
+CombatTab:CreateSlider({ Name = "FOV Radius", Range = {10, 500}, Increment = 5, Suffix = "Radius", CurrentValue = FOV_RADIUS, Flag = "FOVSlider", Callback = function(v) FOV_RADIUS = v end })
+
+-- Visuals Tab
+local EspTab = Window:CreateTab("Visuals", "eye")
+EspTab:CreateToggle({ Name = "Chams", CurrentValue = espEnabled, Flag = "PlayerEspToggle", Callback = function(v) espEnabled = v end })
+EspTab:CreateToggle({ Name = "Name Esp", CurrentValue = nameEspEnabled, Flag = "NameEspToggle", Callback = function(v) nameEspEnabled = v end })
+EspTab:CreateToggle({ Name = "Health ESP", CurrentValue = healthEspEnabled, Flag = "HealthEspToggle", Callback = function(v) healthEspEnabled = v end })
+EspTab:CreateToggle({ Name = "Distance ESP", CurrentValue = distanceEspEnabled, Flag = "DistanceEspToggle", Callback = function(v) distanceEspEnabled = v end })
+EspTab:CreateToggle({ Name = "ESP Team Check", CurrentValue = espTeamCheck, Flag = "EspTeamCheckToggle", Callback = function(v) espTeamCheck = v end })
+EspTab:CreateToggle({ Name = "Auto Team Color", CurrentValue = espAutoColorTeam, Flag = "EspAutoColorTeam", Callback = function(v) espAutoColorTeam = v end })
+EspTab:CreateSlider({ Name = "Fill Transparency", Range = {0, 1}, Increment = 0.05, Suffix = "Transparency", CurrentValue = espFillTransparency, Flag = "EspFillTransSlider", Callback = function(v) espFillTransparency = v end })
+EspTab:CreateSlider({ Name = "Outline Transparency", Range = {0, 1}, Increment = 0.05, Suffix = "Transparency", CurrentValue = espOutlineTransparency, Flag = "EspOutlineTransSlider", Callback = function(v) espOutlineTransparency = v end })
+EspTab:CreateColorPicker({ Name = "Player Highlight Color", Color = espHighlightColor, Flag = "EspHighlightColor", Callback = function(v) espHighlightColor = v end })
+EspTab:CreateColorPicker({ Name = "Name Text Color", Color = espNameColor, Flag = "EspNameColor", Callback = function(v) espNameColor = v end })
+
+-- Scripts Tab
+local ScriptsTab = Window:CreateTab("Scripts", "code")
+ScriptsTab:CreateLabel("Nameless Admin - considered the best admin script over 800 commands, and the best customization out of any admin script with the most commands. Way better than Infinite Yield and very underrated.")
+ScriptsTab:CreateButton({
+    Name = "Load Nameless Admin (Main)",
+    Callback = function()
+        loadstring(game:HttpGet("https://raw.githubusercontent.com/ltseverydayyou/Nameless-Admin/main/Source.lua"))()
+        Rayfield:Notify({ Title = "Nameless Admin", Content = "Main version loaded!", Duration = 3 })
+    end
+})
+ScriptsTab:CreateLabel("Testing version of Nameless Admin (may be unstable)")
+ScriptsTab:CreateButton({
+    Name = "Load Nameless Admin (Testing)",
+    Callback = function()
+        loadstring(game:HttpGet("https://raw.githubusercontent.com/ltseverydayyou/Nameless-Admin/main/NA%20testing.lua"))()
+        Rayfield:Notify({ Title = "Nameless Admin", Content = "Testing version loaded!", Duration = 3 })
+    end
+})
+
+-- Themes Tab
+local ThemesTab = Window:CreateTab("Themes", "palette")
+ThemesTab:CreateDropdown({
+    Name = "Current Theme",
+    Options = {"Default", "AmberGlow", "Amethyst", "Bloom", "DarkBlue", "Green", "Light", "Ocean", "Serenity"},
+    CurrentOption = {"Default"},
+    MultipleOptions = false,
+    Flag = "CurrentTheme",
+    Callback = function(Options)
+        Window.ModifyTheme(Options[1])
+    end
+})
+
+-- Misc Tab
+local MiscTab = Window:CreateTab("Misc", "box")
+MiscTab:CreateButton({
+    Name = "Destroy UI",
+    Callback = function()
+        Rayfield:Destroy()
+        if fovCircle then fovCircle:Remove() end
+        if espFolder then espFolder:Destroy() end
+        for _, cache in pairs(espCache) do
+            if cache.NameText then cache.NameText:Remove() end
+            if cache.HealthText then cache.HealthText:Remove() end
+            if cache.DistanceText then cache.DistanceText:Remove() end
+        end
+        espCache = {}
+        isEnabled = false
+        aimLockEnabled = false
+    end
+})
+MiscTab:CreateButton({
+    Name = "Print Current Target",
+    Callback = function()
+        if e then
+            local dist = (c.CFrame.Position - e.Position).Magnitude
+            print("Current Target:", e.Parent.Name, "-> Part:", e.Name, "Distance:", math.floor(dist))
+            Rayfield:Notify({ Title = "Target Found", Content = "Locked onto: " .. e.Parent.Name .. " (" .. e.Name .. ") Distance: " .. math.floor(dist), Duration = 3 })
+        else
+            print("No target in FOV")
+            Rayfield:Notify({ Title = "No Target", Content = "Nobody is currently in your FOV.", Duration = 3 })
+        end
+    end
+})
+
+-- Initial population of dropdowns
+updatePlayersDropdown()
+updateFriendsDropdown()
+
+-- Keep player dropdown updated when players join/leave
+a.PlayerAdded:Connect(updatePlayersDropdown)
+a.PlayerRemoving:Connect(updatePlayersDropdown)
+
+Rayfield:LoadConfiguration()
